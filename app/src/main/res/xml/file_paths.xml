@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cached attachments are opened through the system viewer; the server needs the token. -->
+<paths>
+    <files-path name="attachments" path="attachments/" />
+</paths>

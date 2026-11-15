@@ -1,0 +1,141 @@
+name: release
+
+# Tag v1.1.0 → run the checks, build a signed APK, publish it as a GitHub release.
+# Nothing else triggers this workflow: branch pushes and pull requests run nothing.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # versionCode is derived from the commit count
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # The runner image already ships an Android SDK, so no third-party setup action is needed.
+      - name: Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK"
+            ls -R "$SDK" | head -40 || true
+            exit 1
+          fi
+          echo "using $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          ls "$SDK/platforms" "$SDK/build-tools"
+
+      # The keystore never lives in the repository: it arrives base64-encoded from secrets and is
+      # written straight into the (gitignored) paths the Gradle signing config reads.
+      - name: Unpack signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64}" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is not set — see README «Releasing»"
+            exit 1
+          fi
+          if [ -z "${KEYSTORE_PASSWORD}" ]; then
+            echo "::error::KEYSTORE_PASSWORD secret is not set"
+            exit 1
+          fi
+
+          printf '%s' "${KEYSTORE_BASE64}" | base64 -d > release.keystore
+          if [ "$(stat -c%s release.keystore)" -lt 1000 ]; then
+            echo "::error::the decoded keystore is suspiciously small — re-check KEYSTORE_BASE64"
+            exit 1
+          fi
+
+          # An unset KEY_ALIAS used to reach Gradle as an empty alias and surface as a cryptic
+          # KeytoolException, so default it and prove the key is really there before building.
+          ALIAS="${KEY_ALIAS:-mymemos}"
+          if ! keytool -list -keystore release.keystore -storepass "${KEYSTORE_PASSWORD}" \
+                 -alias "${ALIAS}" > /dev/null 2>&1; then
+            echo "::error::alias '${ALIAS}' not found (or KEYSTORE_PASSWORD is wrong). Entries:"
+            keytool -list -keystore release.keystore -storepass "${KEYSTORE_PASSWORD}" 2>/dev/null \
+              | grep -iE "PrivateKeyEntry|trustedCertEntry" || echo "  (none readable)"
+            exit 1
+          fi
+          echo "signing key '${ALIAS}' found"
+
+          cat > keystore.properties <<EOF
+          storeFile=release.keystore
+          storePassword=${KEYSTORE_PASSWORD}
+          keyAlias=${ALIAS}
+          keyPassword=${KEY_PASSWORD:-${KEYSTORE_PASSWORD}}
+          EOF
+
+      - name: Version from tag
+        run: |
+          set -euo pipefail
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+
+      - name: Unit tests and lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug
+
+      - name: Build signed APK
+        run: >-
+          ./gradlew :app:assembleRelease
+          -PversionName="$VERSION"
+          -PversionCode="$VERSION_CODE"
+
+      - name: Collect artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          mv app/build/outputs/apk/release/app-release.apk "dist/mymemos-${VERSION}.apk"
+          cd dist && sha256sum "mymemos-${VERSION}.apk" > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Verify the artifact matches the tag
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs \
+            "dist/mymemos-${VERSION}.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging \
+            "dist/mymemos-${VERSION}.apk" | grep -E "^package:" | tee /tmp/badging.txt
+          grep -q "versionName='${VERSION}'" /tmp/badging.txt
+
+      # The release notes are the commits between the previous tag and this one: prefix them
+      # `feat:`, `fix:`, `perf:`, `docs:` … and scripts/changelog.sh files them into sections.
+      - name: Changelog
+        run: |
+          set -euo pipefail
+          ./scripts/changelog.sh "$GITHUB_REF_NAME" | tee dist/CHANGELOG.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file dist/CHANGELOG.md
+            gh release upload "$GITHUB_REF_NAME" --clobber \
+              "dist/mymemos-${VERSION}.apk" dist/SHA256SUMS.txt
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "MyMemos ${VERSION}" \
+              --notes-file dist/CHANGELOG.md \
+              "dist/mymemos-${VERSION}.apk" dist/SHA256SUMS.txt
+          fi

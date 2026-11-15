@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new-memo"
+        android:enabled="true"
+        android:icon="@drawable/ic_mdi_light_plus"
+        android:shortcutShortLabel="@string/shortcut_new">
+        <intent
+            android:action="net.reddec.mymemos.NEW_MEMO"
+            android:targetClass="net.reddec.mymemos.MainActivity"
+            android:targetPackage="net.reddec.mymemos" />
+    </shortcut>
+</shortcuts>

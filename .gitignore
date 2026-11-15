@@ -1,0 +1,15 @@
+.build-env/
+.refs/
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+.DS_Store
+.idea/
+*.iml
+.pi/
+keystore.properties
+dist/
