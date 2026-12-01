@@ -1,5 +1,7 @@
 # MyMemos
 
+MOVED TO https://reddec.dev/aleks/mymemos
+
 > [!NOTE]
 > **99% vibecoded, still works.** GPL-3.0-or-later.
 
